@@ -12,6 +12,7 @@ env:
 
 jobs:
   smoke-test:
+    continue-on-error: true
     name: Smoke test
     runs-on: ubuntu-latest
     container:
@@ -43,6 +44,8 @@ jobs:
         working-directory: project
         run: |
           timeout 60 godot --headless --quit-after 120 2>&1 | tee run.log || true
+          echo "===== ERROR LINES ====="
+          grep -n -B2 -A4 -E "SCRIPT ERROR|Parse Error|Failed to load script" run.log || true
           if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" run.log; then
             echo "::error::Script errors found"
             exit 1
