@@ -1,0 +1,116 @@
+name: Build Turbo Blitz
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.3"
+
+permissions:
+  contents: write
+
+jobs:
+  export:
+    name: Unzip, test, export (Android, Windows, Linux)
+    runs-on: ubuntu-22.04
+    container:
+      image: barichello/godot-ci:4.3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip the game
+        shell: bash
+        run: |
+          command -v unzip >/dev/null || (apt-get update && apt-get install -y unzip)
+          unzip -q turbo-blitz.zip
+          ls turbo-blitz
+          ls turbo-blitz/models/cars
+
+      - name: Set up Godot templates and Android settings
+        shell: bash
+        run: |
+          mkdir -p ~/.local/share/godot/export_templates ~/.config/godot
+          if [ "$HOME" != "/root" ]; then
+            mv /root/.local/share/godot/export_templates/${GODOT_VERSION}.stable \
+               ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+          fi
+          keytool -keyalg RSA -genkeypair -alias androiddebugkey -keypass android \
+            -keystore $HOME/debug.keystore -storepass android \
+            -dname "CN=Android Debug,O=Android,C=US" -validity 9999 -deststoretype pkcs12
+          for f in editor_settings-4.tres editor_settings-4.3.tres; do
+            cat > ~/.config/godot/$f <<SETTINGS
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "/usr/lib/android-sdk"
+          export/android/java_sdk_path = "/usr/lib/jvm/java-17-openjdk-amd64"
+          export/android/debug_keystore = "$HOME/debug.keystore"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          SETTINGS
+          done
+
+      - name: Import project (converts the .glb car models)
+        working-directory: turbo-blitz
+        shell: bash
+        run: |
+          godot --headless --path . --import || true
+          godot --headless --path . --import || true
+
+      - name: Smoke test (starts a race, fails on script or model errors)
+        working-directory: turbo-blitz
+        shell: bash
+        run: |
+          timeout 120 godot --headless --path . --quit-after 300 -- --track=0 2>&1 | tee smoke.log || true
+          if grep -E "SCRIPT ERROR|Parse Error|Failed loading resource|Cannot open file" smoke.log; then
+            echo "::error::Errors found in the smoke test - see log above"
+            exit 1
+          fi
+
+      - name: Export Windows
+        working-directory: turbo-blitz
+        shell: bash
+        run: |
+          mkdir -p build/windows
+          godot --headless --path . --export-release "Windows Desktop" build/windows/TurboBlitz.exe
+
+      - name: Export Linux
+        working-directory: turbo-blitz
+        shell: bash
+        run: |
+          mkdir -p build/linux
+          godot --headless --path . --export-release "Linux" build/linux/TurboBlitz.x86_64
+
+      - name: Export Android (debug-signed APK)
+        working-directory: turbo-blitz
+        shell: bash
+        run: |
+          mkdir -p build/android
+          godot --headless --path . --export-debug "Android" build/android/TurboBlitz.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TurboBlitz-Android
+          path: turbo-blitz/build/android/TurboBlitz.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TurboBlitz-Windows
+          path: turbo-blitz/build/windows/TurboBlitz.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TurboBlitz-Linux
+          path: turbo-blitz/build/linux/TurboBlitz.x86_64
+
+      - name: Publish release (tags like v1.0)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            turbo-blitz/build/android/TurboBlitz.apk
+            turbo-blitz/build/windows/TurboBlitz.exe
+            turbo-blitz/build/linux/TurboBlitz.x86_64
